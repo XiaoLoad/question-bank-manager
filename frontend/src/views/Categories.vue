@@ -413,6 +413,8 @@ async function doDelete() {
                 @update:modelValue="(v) => { moveTarget = v; moveCustom = '' }"
                 :options="categories.filter(c => c.id !== moveCat?.id).map(c => ({ label: c.name, value: c.name }))"
                 placeholder="选择已有分类..."
+                searchPlaceholder="搜索分类..."
+                ariaLabel="目标分类"
               />
               <div class="flex items-center gap-2">
                 <div class="h-px flex-1 bg-notion-border dark:bg-notion-border-dark" />

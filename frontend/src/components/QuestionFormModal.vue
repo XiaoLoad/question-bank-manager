@@ -1,12 +1,16 @@
 <script setup>
 import { ref, reactive, onMounted, computed } from 'vue'
 import { QUESTION_TYPES } from '@/composables/constants'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 const props = defineProps({
   question: { type: Object, default: null },
   categories: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['close', 'submit'])
+
+const typeOptions = computed(() => QUESTION_TYPES.map(t => ({ label: t, value: t })))
+const categoryOptions = computed(() => props.categories.map(c => ({ label: c.name, value: c.name })))
 
 const form = reactive({
   type: '',
@@ -115,10 +119,13 @@ function handleSubmit() {
               <!-- Type -->
               <div>
                 <label class="block text-sm font-medium text-notion-text dark:text-notion-text-dark mb-1.5">题型 <span class="text-red-500">*</span></label>
-                <select v-model="form.type" class="select-field w-full" required>
-                  <option value="" disabled>请选择题型</option>
-                  <option v-for="t in QUESTION_TYPES" :key="t" :value="t">{{ t }}</option>
-                </select>
+                <SearchableSelect
+                  v-model="form.type"
+                  :options="typeOptions"
+                  :searchable="false"
+                  placeholder="请选择题型"
+                  ariaLabel="题型"
+                />
               </div>
 
               <!-- Content -->
@@ -146,9 +153,13 @@ function handleSubmit() {
               <!-- Category -->
               <div>
                 <label class="block text-sm font-medium text-notion-text dark:text-notion-text-dark mb-1.5">分类</label>
-                <select v-model="form.category" class="select-field w-full">
-                  <option v-for="c in categories" :key="c.id" :value="c.name">{{ c.name }}</option>
-                </select>
+                <SearchableSelect
+                  v-model="form.category"
+                  :options="categoryOptions"
+                  placeholder="选择分类"
+                  searchPlaceholder="搜索分类..."
+                  ariaLabel="分类"
+                />
               </div>
 
               <!-- Images -->

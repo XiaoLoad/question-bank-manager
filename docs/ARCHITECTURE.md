@@ -272,7 +272,7 @@ CREATE INDEX idx_questions_deleted_at ON data_questions(deleted_at);
 | 搜索清除 | 搜索框内置清除按钮 |
 | 按钮状态 | 批量操作按钮带 loading 动画 + disabled 防重复点击 |
 | keep-alive 缓存 | 题目管理和回收站页面启用 keep-alive，返回时保持滚动位置 |
-| 可搜索下拉框 | 分类筛选支持输入关键词实时过滤（SearchableSelect 组件） |
+| 可搜索下拉框 | 分类筛选支持关键词过滤，非分类下拉可通过 `searchable=false` 禁用搜索功能 |
 | 404 页面 | 未匹配路由展示友好 404 页面 |
 
 ## 启动
@@ -378,7 +378,7 @@ question-bank-manager/
 │       │   ├── QuestionFormModal.vue # 题目表单弹窗（动态选项/答案输入）
 │       │   ├── PaginationBar.vue    # 分页栏组件（页码跳转 + 每页条数切换）
 │       │   ├── SearchInput.vue      # 搜索输入组件（清除按钮）
-│       │   ├── SearchableSelect.vue # 可搜索下拉选择组件（关键词过滤 + 外部点击关闭）
+│       │   ├── SearchableSelect.vue # 下拉选择组件（searchable 开关分流：模糊搜索 / 纯点选，Teleport 浮层）
 │       │   ├── ImportResultDialog.vue # 导入结果弹窗（重复/冲突展示）
 │       │   └── ImportCategoryDialog.vue # 导入分类确认弹窗（编辑分类名称和分值）
 │       └── views/

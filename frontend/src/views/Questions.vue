@@ -56,6 +56,13 @@ const filters = reactive({
   pageSize: 20,
 })
 
+/* 题型只有 5 项、排序 2 项，都是固定短列表 —— 不需要模糊搜索 */
+const typeOptions = QUESTION_TYPES.map(t => ({ label: t, value: t }))
+const SORT_OPTIONS = [
+  { label: '最新优先', value: 'desc' },
+  { label: '最早优先', value: 'asc' },
+]
+
 // FIX #8: Use array-based selection composable
 const { selectedIds, allSelected: isAllSelected, toggleSelect, toggleSelectAll: doToggleSelectAll, clearSelection } = useSelection()
 
@@ -433,10 +440,15 @@ const listCardStyle = computed(() => (
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           <div>
             <label class="block text-xs font-medium text-notion-muted dark:text-notion-muted-dark mb-1.5">题型</label>
-            <select v-model="filters.type" @change="onFilterChange" class="select-field w-full text-sm">
-              <option value="">全部</option>
-              <option v-for="t in QUESTION_TYPES" :key="t" :value="t">{{ t }}</option>
-            </select>
+            <SearchableSelect
+              :modelValue="filters.type"
+              @update:modelValue="(v) => { filters.type = v; onFilterChange() }"
+              :options="typeOptions"
+              :searchable="false"
+              allLabel="全部"
+              placeholder="全部"
+              ariaLabel="题型"
+            />
           </div>
           <div>
             <label class="block text-xs font-medium text-notion-muted dark:text-notion-muted-dark mb-1.5">分类</label>
@@ -446,14 +458,19 @@ const listCardStyle = computed(() => (
               :options="categories.map(c => ({ label: c.name, value: c.name }))"
               allLabel="全部"
               placeholder="全部"
+              searchPlaceholder="搜索分类..."
+              ariaLabel="分类"
             />
           </div>
           <div>
             <label class="block text-xs font-medium text-notion-muted dark:text-notion-muted-dark mb-1.5">排序</label>
-            <select v-model="filters.sort" @change="onFilterChange" class="select-field w-full text-sm">
-              <option value="desc">最新优先</option>
-              <option value="asc">最早优先</option>
-            </select>
+            <SearchableSelect
+              :modelValue="filters.sort"
+              @update:modelValue="(v) => { filters.sort = v; onFilterChange() }"
+              :options="SORT_OPTIONS"
+              :searchable="false"
+              ariaLabel="排序"
+            />
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div>
@@ -480,6 +497,8 @@ const listCardStyle = computed(() => (
             v-model="batchCategoryValue"
             :options="categories.map(c => ({ label: c.name, value: c.name }))"
             placeholder="选择分类"
+            searchPlaceholder="搜索分类..."
+            ariaLabel="批量移动分类"
           />
         </div>
         <button @click="batchUpdateCategory" :disabled="batchCategoryLoading" class="btn-secondary text-xs py-1.5 px-2 sm:px-3">

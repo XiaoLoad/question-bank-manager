@@ -1,17 +1,44 @@
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick, getCurrentInstance } from 'vue'
 
 const props = defineProps({
-  modelValue: { type: String, default: '' },
+  /* 值允许字符串或数字：每页条数这类场景用数值 value */
+  modelValue: { type: [String, Number], default: '' },
   options: { type: Array, default: () => [] },
   placeholder: { type: String, default: '请选择' },
   allLabel: { type: String, default: '' },
   labelField: { type: String, default: 'label' },
   valueField: { type: String, default: 'value' },
   disabled: { type: Boolean, default: false },
+  /*
+    两种使用场景（同一实现，靠这个开关分档）：
+      searchable=true （默认）—— 选项多且长的列表（分类、题库名等）：
+        面板顶部带搜索框，先过滤再点选。
+      searchable=false        —— 固定的短列表（每页条数、排序、角色、出题顺序、题型）：
+        不渲染搜索框，省掉「打开还要先落一个输入焦点」的多余一跳，
+        方向键直接在选项间移动，Enter 收尾。
+  */
+  searchable: { type: Boolean, default: true },
+  /* 搜索框占位符：过去写死「搜索分类...」，在非分类场景会露怯 */
+  searchPlaceholder: { type: String, default: '搜索...' },
+  /* 触发器无障碍名：页面里 label 与控件不是 for/id 关联时用它补上 */
+  ariaLabel: { type: String, default: '' },
+  /* '' 沿用 .select-field 默认内距；'sm' 给分页条这类紧凑位置用 */
+  size: { type: String, default: '' },
 })
 
 const emit = defineEmits(['update:modelValue'])
+
+/* 无障碍关联用的稳定 id：uid 是实例级自增（写在 script setup 里的普通变量
+   每个实例都会重置成同一个值，那样多个实例会撞 id），面板 Teleport 到 body 后
+   靠 aria-controls / aria-activedescendant 指回高亮行 */
+const baseId = `ss-${getCurrentInstance()?.uid ?? 0}`
+const listId = `${baseId}-list`
+const rowId = (i) => `${baseId}-opt-${i}`
+const activeDescendant = computed(() => {
+  if (!open.value) return undefined
+  return filteredOptions.value[activeIndex.value] ? rowId(activeIndex.value) : undefined
+})
 
 /* ── 浮层几何 ─────────────────────────────────────────────────────────────
    面板通过 <Teleport to="body"> 挂到 document.body 并以 position:fixed 定位，
@@ -92,6 +119,110 @@ const selectedLabel = computed(() => {
   const found = allOptions.value.find(opt => opt.value === props.modelValue)
   return found ? found.label : ''
 })
+
+/* ── 键盘导航（两种场景共用；searchable=false 时它是唯一的选取路径） ─────────
+   activeIndex 只在打开期间有意义：打开/搜索词变化时复位到 0（或当前选中项）。 */
+const activeIndex = ref(0)
+
+const showSearch = computed(() => props.searchable)
+
+function resetActiveIndex() {
+  const i = filteredOptions.value.findIndex(opt => opt.value === props.modelValue)
+  activeIndex.value = i > 0 ? i : 0
+}
+
+function moveActive(delta) {
+  const n = filteredOptions.value.length
+  if (!n) {
+    activeIndex.value = 0
+    return
+  }
+  activeIndex.value = (activeIndex.value + delta + n) % n
+  scrollActiveIntoView()
+}
+
+function scrollActiveIntoView() {
+  const list = listRef.value
+  if (!list) return
+  const row = list.children && list.children[activeIndex.value]
+  if (!row || !row.scrollIntoView) return
+  /* nearest：已经在可视范围里就完全不动，避免每次按键都抖一下 */
+  row.scrollIntoView({ block: 'nearest' })
+}
+
+/* 面板打开期间的键盘处理：挂在一个 keydown 上，输入框与触发器都能命中 */
+function onPanelKeydown(e) {
+  switch (e.key) {
+    case 'ArrowDown':
+      e.preventDefault()
+      moveActive(1)
+      break
+    case 'ArrowUp':
+      e.preventDefault()
+      moveActive(-1)
+      break
+    case 'Home':
+      if (e.ctrlKey || !showSearch.value) {
+        e.preventDefault()
+        activeIndex.value = 0
+        scrollActiveIntoView()
+      }
+      break
+    case 'End':
+      if (e.ctrlKey || !showSearch.value) {
+        e.preventDefault()
+        activeIndex.value = Math.max(0, filteredOptions.value.length - 1)
+        scrollActiveIntoView()
+      }
+      break
+    case 'Enter': {
+      e.preventDefault()
+      const opt = filteredOptions.value[activeIndex.value]
+      if (opt) select(opt)
+      else closeDropdown(true)
+      break
+    }
+    case 'Tab':
+      /* Tab 走原生焦点顺序前先收起，免得浮层留在页面上 */
+      closeDropdown(false)
+      break
+    default: {
+      /* 无搜索框时补上原生 select 的「打字即跳转」：按首个标签命中前缀的项，
+         同一个字符连按则继续往后跳（和原生行为一致）。 */
+      if (showSearch.value) break
+      const ch = e.key
+      if (ch.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) break
+      e.preventDefault()
+      typeAhead(ch)
+      break
+    }
+  }
+}
+
+let typeAheadChar = ''
+let typeAheadAt = 0
+function typeAhead(ch) {
+  const now = Date.now()
+  /* 1s 内重复同一字符视作继续查找，否则重新开始 */
+  if (ch.toLowerCase() !== typeAheadChar || now - typeAheadAt > 1000) {
+    typeAheadChar = ch.toLowerCase()
+    typeAheadAt = now
+  } else {
+    typeAheadAt = now
+  }
+  const list = filteredOptions.value
+  const n = list.length
+  if (!n) return
+  const from = activeIndex.value + 1
+  for (let k = 0; k < n; k++) {
+    const i = (from + k) % n
+    if ((list[i].label || '').toLowerCase().startsWith(typeAheadChar)) {
+      activeIndex.value = i
+      scrollActiveIntoView()
+      return
+    }
+  }
+}
 
 function rootFontSizePx() {
   const n = parseFloat(getComputedStyle(document.documentElement).fontSize)
@@ -255,6 +386,7 @@ function toggle() {
     return
   }
   search.value = ''
+  resetActiveIndex()
   /* 先按触发器矩形算好坐标再打开：面板挂到 body 后若首帧没有坐标，
      会先在 <body> 末尾以静态位置闪现一次 */
   place()
@@ -264,9 +396,18 @@ function toggle() {
     place()
     nextTick(() => {
       place()        // 搜索区高度与列表滚动条就绪后再收敛一次
-      focusSearch()
+      if (showSearch.value) focusSearch()
+      else focusListViaTrigger()
     })
   })
+}
+
+/* 无搜索框时不抢焦点：焦点留在触发器上（它就是 aria-activedescendant 的宿主），
+   面板里的键盘事件通过触发器的 keydown 冒泡路径处理。 */
+function focusListViaTrigger() {
+  const trig = triggerRef.value
+  if (!trig) return
+  withoutAncestorScroll(() => trig.focus({ preventScroll: true }))
 }
 
 function onClickOutside(e) {
@@ -282,6 +423,25 @@ watch(canTeleport, () => {
      子树内可能受祖先 transform 影响 fixed 的参照系 */
   if (open.value) nextTick(place)
 })
+
+/* 面板已 Teleport 到 body，不在触发器的冒泡路径上；
+   searchable=false 时焦点留在触发器，所以键盘要在触发器上接住再转给同一套处理。 */
+function onTriggerKeydown(e) {
+  if (!open.value) {
+    /* 关闭态：方向键/Enter/Space 由原生 button 处理 Enter/Space（→ click → toggle），
+       这里只补原生 select 的「方向键直接打开」习惯 */
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      toggle()
+    }
+    return
+  }
+  onPanelKeydown(e)
+}
+
+/* 过滤后列表变了，高亮项可能已不存在：回到选中项或首项 */
+watch(search, () => resetActiveIndex())
+watch(() => props.options, () => { if (open.value) resetActiveIndex() })
 
 onMounted(() => {
   canTeleport.value = !!document.body
@@ -304,12 +464,16 @@ onBeforeUnmount(() => {
       ref="triggerRef"
       type="button"
       @click="toggle"
+      @keydown="onTriggerKeydown"
       @keydown.esc="closeDropdown(true)"
       :disabled="disabled"
       class="select-field relative w-full text-left flex items-center pr-7"
-      :class="disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'"
+      :class="[size === 'sm' ? 'text-xs py-1 px-1.5 sm:px-2' : '', disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer']"
+      :aria-label="ariaLabel || undefined"
       aria-haspopup="listbox"
       :aria-expanded="open ? 'true' : 'false'"
+      :aria-controls="open ? listId : undefined"
+      :aria-activedescendant="showSearch ? undefined : activeDescendant"
     >
       <span class="w-full min-w-0 truncate" :class="selectedLabel ? '' : 'text-notion-muted'">
         {{ selectedLabel || placeholder }}
@@ -334,29 +498,40 @@ onBeforeUnmount(() => {
           class="ss-pop flex rounded-card shadow-lg overflow-hidden"
           :class="flipUp ? 'ss-pop-up flex-col-reverse' : 'flex-col'"
           :style="panelStyle"
+          @keydown="onPanelKeydown"
         >
-          <div ref="searchRef" class="shrink-0 p-2 border-notion-border" :class="flipUp ? 'border-t' : 'border-b'">
+          <div v-if="showSearch" ref="searchRef" class="shrink-0 p-2 border-notion-border" :class="flipUp ? 'border-t' : 'border-b'">
             <input
               ref="inputRef"
               v-model="search"
               type="text"
               class="input-field text-xs py-1.5"
-              placeholder="搜索分类..."
+              :placeholder="searchPlaceholder"
+              aria-label="搜索选项"
+              :aria-controls="listId"
+              :aria-activedescendant="activeDescendant"
               @keydown.esc="closeDropdown(true)"
             />
           </div>
           <div
             ref="listRef"
+            :id="listId"
             role="listbox"
+            :aria-label="ariaLabel || undefined"
             class="ss-list grow shrink min-h-0 overflow-y-auto"
             :style="listStyle"
           >
             <div
-              v-for="opt in filteredOptions"
+              v-for="(opt, i) in filteredOptions"
+              :id="rowId(i)"
               :key="opt.value"
               @click="select(opt)"
+              @pointerenter="activeIndex = i"
               class="ss-row px-3 py-2 text-xs cursor-pointer transition-colors flex items-center justify-between"
-              :class="opt.value === modelValue ? 'ss-row-selected' : ''"
+              :class="[
+                opt.value === modelValue ? 'ss-row-selected' : '',
+                i === activeIndex ? 'ss-row-active' : ''
+              ]"
               role="option"
               :aria-selected="opt.value === modelValue ? 'true' : 'false'"
             >
@@ -432,6 +607,13 @@ onBeforeUnmount(() => {
 
 .ss-row:hover {
   background-color: var(--ss-pop-hover);
+}
+
+/* 键盘/悬停高亮：与 .ss-row-selected（已提交值）区分开——
+   高亮是「即将选中的位置」，选中是「当前值」，两者可以不同。 */
+.ss-row-active {
+  background-color: var(--ss-pop-hover);
+  box-shadow: inset 2px 0 0 var(--ss-pop-accent);
 }
 
 .ss-row.ss-row-selected,

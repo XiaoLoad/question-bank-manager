@@ -215,10 +215,12 @@
             </div>
             <div>
               <label class="block text-sm font-medium text-notion-text dark:text-notion-text-dark mb-2">角色</label>
-              <select v-model="addForm.role" class="select-field">
-                <option value="user">普通用户</option>
-                <option value="admin">管理员</option>
-              </select>
+              <SearchableSelect
+                v-model="addForm.role"
+                :options="ROLE_OPTIONS"
+                :searchable="false"
+                ariaLabel="角色"
+              />
             </div>
             <div v-if="addError" class="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
               <p class="text-sm text-red-600 dark:text-red-400">{{ addError }}</p>
@@ -257,10 +259,13 @@
             </div>
             <div>
               <label class="block text-sm font-medium text-notion-text dark:text-notion-text-dark mb-2">角色</label>
-              <select v-model="editForm.role" class="select-field" :disabled="editForm.username === 'admin'">
-                <option value="user">普通用户</option>
-                <option value="admin">管理员</option>
-              </select>
+              <SearchableSelect
+                v-model="editForm.role"
+                :options="ROLE_OPTIONS"
+                :searchable="false"
+                :disabled="editForm.username === 'admin'"
+                ariaLabel="角色"
+              />
             </div>
             <!-- 分类限制（仅普通用户） -->
             <div v-if="editForm.role === 'user'">
@@ -432,10 +437,17 @@ import { useConfirmStore } from '../stores/confirm'
 import { formatDate } from '../composables/utils'
 import { useListSwitch } from '../composables/useListSwitch'
 import PageHeader from '../components/PageHeader.vue'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 const router = useRouter()
 const toastStore = useToastStore()
 const confirmStore = useConfirmStore()
+
+/* 角色是固定的两项，用不到模糊搜索 */
+const ROLE_OPTIONS = [
+  { label: '普通用户', value: 'user' },
+  { label: '管理员', value: 'admin' },
+]
 
 const users = ref([])
 const loading = ref(false)

@@ -1,5 +1,6 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
+import SearchableSelect from '@/components/SearchableSelect.vue'
 
 const props = defineProps({
   page: { type: Number, required: true },
@@ -12,8 +13,11 @@ const emit = defineEmits(['update:page', 'update:pageSize', 'goToPage'])
 
 const jumpPage = ref('')
 
-function onPageSizeChange(e) {
-  emit('update:pageSize', parseInt(e.target.value))
+const PAGE_SIZES = [10, 20, 50, 100]
+const pageSizeOptions = computed(() => PAGE_SIZES.map(n => ({ label: `${n} 条/页`, value: n })))
+
+function onPageSizeChange(v) {
+  emit('update:pageSize', Number(v))
 }
 
 function handleJump() {
@@ -43,12 +47,16 @@ function handleJump() {
         />
         <button @click="handleJump" class="px-2 py-1 text-xs rounded-btn border border-notion-border dark:border-notion-border-dark hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">GO</button>
       </div>
-      <select :value="pageSize" @change="onPageSizeChange" class="select-field text-xs py-1 px-1.5 sm:px-2 flex-shrink-0">
-        <option :value="10">10 条/页</option>
-        <option :value="20">20 条/页</option>
-        <option :value="50">50 条/页</option>
-        <option :value="100">100 条/页</option>
-      </select>
+      <div class="w-[7rem] flex-shrink-0">
+        <SearchableSelect
+          :modelValue="pageSize"
+          @update:modelValue="onPageSizeChange"
+          :options="pageSizeOptions"
+          :searchable="false"
+          size="sm"
+          ariaLabel="每页条数"
+        />
+      </div>
     </div>
     <div class="flex items-center gap-1">
       <button @click="emit('goToPage', 1)" :disabled="page <= 1" class="hidden sm:block px-2 py-1.5 text-xs rounded-btn border border-notion-border dark:border-notion-border-dark hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors" title="首页">

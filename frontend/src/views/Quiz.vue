@@ -24,6 +24,12 @@ const categories = ref([]);
 const selectedCategories = ref(quizStore.setupConfig.selectedCategories || []);
 const selectedTypes = ref([...quizStore.setupConfig.selectedTypes]);
 const selectedMode = ref(quizStore.setupConfig.selectedMode);
+
+/* 出题顺序只有两项，不需要模糊搜索 */
+const MODE_OPTIONS = [
+  { label: "随机", value: "random" },
+  { label: "顺序", value: "sequential" },
+];
 const questionLimit = ref(quizStore.setupConfig.questionLimit);
 const autoAdvance = ref(quizStore.setupConfig.autoAdvance);
 const autoAdvanceDelay = ref(quizStore.setupConfig.autoAdvanceDelay ?? 2);
@@ -667,6 +673,8 @@ function getBoolClass(val) {
                     }))
                 "
                 placeholder="搜索并添加分类..."
+                searchPlaceholder="搜索分类..."
+                ariaLabel="添加分类"
               />
             </div>
             <div>
@@ -723,10 +731,12 @@ function getBoolClass(val) {
                   class="block text-xs sm:text-sm font-medium text-notion-text dark:text-notion-text-dark mb-1.5"
                   >出题顺序</label
                 >
-                <select v-model="selectedMode" class="select-field w-full">
-                  <option value="random">随机</option>
-                  <option value="sequential">顺序</option>
-                </select>
+                <SearchableSelect
+                  v-model="selectedMode"
+                  :options="MODE_OPTIONS"
+                  :searchable="false"
+                  ariaLabel="出题顺序"
+                />
               </div>
               <div>
                 <label

@@ -101,6 +101,8 @@ function onConfirm() {
                             @update:modelValue="(v) => applyMapping(cat, v)"
                             :options="localCategoryOptions"
                             placeholder="选择已有分类..."
+                            searchPlaceholder="搜索分类..."
+                            ariaLabel="存入分类"
                           />
                         </div>
                         <span class="flex items-center text-xs text-notion-muted dark:text-notion-muted-dark">或</span>

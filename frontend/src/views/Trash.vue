@@ -42,6 +42,13 @@ const filters = reactive({
   pageSize: 20,
 })
 
+/* 题型 5 项、排序 2 项：固定短列表，不需要模糊搜索 */
+const typeOptions = QUESTION_TYPES.map(t => ({ label: t, value: t }))
+const SORT_OPTIONS = [
+  { label: '最近删除', value: 'desc' },
+  { label: '最早删除', value: 'asc' },
+]
+
 const categories = ref([])
 const listCardRef = ref(null)
 useListSwitch(questions, listCardRef, () => filters.page, {
@@ -274,10 +281,15 @@ const hasActiveFilters = computed(() => {
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
           <div>
             <label class="block text-xs font-medium text-notion-muted dark:text-notion-muted-dark mb-1.5">题型</label>
-            <select v-model="filters.type" @change="onFilterChange" class="select-field w-full text-sm">
-              <option value="">全部</option>
-              <option v-for="t in QUESTION_TYPES" :key="t" :value="t">{{ t }}</option>
-            </select>
+            <SearchableSelect
+              :modelValue="filters.type"
+              @update:modelValue="(v) => { filters.type = v; onFilterChange() }"
+              :options="typeOptions"
+              :searchable="false"
+              allLabel="全部"
+              placeholder="全部"
+              ariaLabel="题型"
+            />
           </div>
           <div>
             <label class="block text-xs font-medium text-notion-muted dark:text-notion-muted-dark mb-1.5">分类</label>
@@ -287,14 +299,19 @@ const hasActiveFilters = computed(() => {
               :options="categories.map(c => ({ label: c.name, value: c.name }))"
               allLabel="全部"
               placeholder="全部"
+              searchPlaceholder="搜索分类..."
+              ariaLabel="分类"
             />
           </div>
           <div>
             <label class="block text-xs font-medium text-notion-muted dark:text-notion-muted-dark mb-1.5">排序</label>
-            <select v-model="filters.sort" @change="onFilterChange" class="select-field w-full text-sm">
-              <option value="desc">最近删除</option>
-              <option value="asc">最早删除</option>
-            </select>
+            <SearchableSelect
+              :modelValue="filters.sort"
+              @update:modelValue="(v) => { filters.sort = v; onFilterChange() }"
+              :options="SORT_OPTIONS"
+              :searchable="false"
+              ariaLabel="排序"
+            />
           </div>
         </div>
       </div>

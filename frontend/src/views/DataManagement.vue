@@ -58,6 +58,9 @@ const batchFilters = reactive({
   category: '',
 })
 
+/* 题型只有 5 项固定值，用不到模糊搜索；分类是动态长列表才需要 */
+const typeOptions = QUESTION_TYPES.map(t => ({ label: t, value: t }))
+
 function downloadBackup() {
   api.downloadBackup()
   toast.success('数据库备份下载中...')
@@ -1086,6 +1089,8 @@ onBeforeUnmount(() => {
               :options="categories.map(c => ({ label: c.name, value: c.name }))"
               allLabel="全部分类"
               placeholder="全部分类"
+              searchPlaceholder="搜索分类..."
+              ariaLabel="分类"
             />
           </div>
         </div>
@@ -1177,13 +1182,16 @@ onBeforeUnmount(() => {
               <input id="dm-del-before" v-model="batchFilters.before" type="date" class="input-field" />
             </div>
             <div class="dm-field">
-              <label class="dm-label" for="dm-del-type">题型</label>
-              <span class="dm-select">
-                <select id="dm-del-type" v-model="batchFilters.type" class="select-field">
-                  <option value="">全部题型</option>
-                  <option v-for="t in QUESTION_TYPES" :key="t" :value="t">{{ t }}</option>
-                </select>
-              </span>
+              <label class="dm-label">题型</label>
+              <SearchableSelect
+                :modelValue="batchFilters.type"
+                @update:modelValue="(v) => batchFilters.type = v"
+                :options="typeOptions"
+                :searchable="false"
+                allLabel="全部题型"
+                placeholder="全部题型"
+                ariaLabel="题型"
+              />
             </div>
             <div class="dm-field">
               <label class="dm-label">分类</label>
@@ -1193,6 +1201,8 @@ onBeforeUnmount(() => {
                 :options="categories.map(c => ({ label: c.name, value: c.name }))"
                 allLabel="全部分类"
                 placeholder="全部分类"
+                searchPlaceholder="搜索分类..."
+                ariaLabel="分类"
               />
             </div>
           </div>
@@ -2077,41 +2087,8 @@ onBeforeUnmount(() => {
   color: var(--theme-muted);
 }
 
-/* 题型下拉：浏览器原生箭头在不同系统下宽度与配色都不受控，
-   关掉 appearance 并预留出右侧 2rem，箭头由 ::after 用描边画。 */
-.dm-select {
-  position: relative;
-  display: block;
-  min-width: 0;
-}
-
-.dm-select select {
-  appearance: none;
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  width: 100%;
-  padding-right: 2rem;
-}
-
-.dm-select::after {
-  content: '';
-  position: absolute;
-  top: 50%;
-  right: 0.85rem;
-  width: 6px;
-  height: 6px;
-  margin-top: -4px;
-  border-right: 1.5px solid var(--theme-muted);
-  border-bottom: 1.5px solid var(--theme-muted);
-  transform: rotate(45deg);
-  transform-origin: 50% 50%;
-  pointer-events: none;
-  transition: border-color 0.2s ease;
-}
-
-.dm-select:focus-within::after {
-  border-color: var(--theme-accent);
-}
+/* 题型下拉已换成 SearchableSelect（自定义箭头由组件自己画），
+   这里原本为原生 <select> 兜底的 appearance/::after 包装不再需要。 */
 
 .dm-form {
   display: grid;
