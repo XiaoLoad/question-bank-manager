@@ -1,5 +1,19 @@
 const express = require('express');
 const crypto = require('crypto');
+const {
+  normalizeType,
+  isFillType,
+  isShortType,
+  normalizeContent,
+  normalizeFillContent,
+  extractBlankIds,
+  splitFillAnswerFallback,
+  validFillAnswers,
+  normalizeAnswers,
+  normalizeOptions,
+} = require('../external/normalize');
+const yatoriAdapter = require('../external/adapters/yatori');
+const ocsAdapter = require('../external/adapters/ocs');
 
 // Simple semaphore for AI concurrency control
 class Semaphore {
@@ -99,39 +113,13 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
     }
   }
 
-  // Normalize content for search: decode +, NBSP -> space, trim, collapse whitespace, strip trailing dash
-  function normalizeContent(str) {
-    if (!str) return '';
-    return str
-      .replace(/\+/g, ' ')           // URL-encoded + -> space
-      .replace(/\u00a0/gi, ' ')      // NBSP -> space
-      .replace(/\s*-\s*$/, '')       // strip trailing dash (OCS sends "question -")
-      .replace(/\s+/g, ' ')          // collapse multiple spaces
-      .trim();
-  }
-
-  // Escape HTML entities for safe display in OCS/browser
-  function escapeHtml(str) {
-    if (!str) return '';
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
-
   // Search local DB: fuzzy match by content + type
   function findInLocalDB(db, rawContent, type) {
     if (!rawContent || rawContent.trim().length === 0) return null;
     const content = normalizeContent(rawContent);
 
     // Normalize type
-    const typeMap = {
-      '单选': '单选题', '单选题': '单选题',
-      '多选': '多选题', '多选题': '多选题',
-      '判断': '判断题', '判断题': '判断题',
-      '填空': '填空题', '填空题': '填空题',
-      '简答': '简答题', '简答题': '简答题',
-      'single': '单选题', 'multiple': '多选题', 'judgement': '判断题',
-      'completion': '填空题', 'essay': '简答题',
-    };
-    const normalizedType = typeMap[type] || type || null;
+    const normalizedType = normalizeType(type) || null;
 
     // Strategy 1: Exact content match (try normalized first)
     let row;
@@ -203,7 +191,7 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
   }
 
   // Call AI to get answer
-  async function callAIForAnswer(db, content, type, options, timeoutSec) {
+  async function callAIForAnswer(db, content, type, options, blankCount, timeoutSec) {
     let provider;
     try {
       provider = db.prepare('SELECT * FROM ai_providers WHERE is_default = 1').get();
@@ -211,213 +199,159 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
     } catch {}
     if (!provider || !provider.model) return null;
 
-    let prompt = `你是一个专业的答题助手。请分析以下题目，给出正确答案。
+    const fill = isFillType(type);
+    const short = isShortType(type);
+    const needStrictFill = fill && blankCount > 1;
+    const canonicalType = normalizeType(type) || type || '未知';
 
-题型：${type || '未知'}
+    function buildPrompt(strict) {
+      let prompt = `你是一个专业的答题助手。请分析以下题目，给出正确答案。
+
+题型：${canonicalType}
 题目：${content}`;
 
-    if (options && options.length > 0) {
-      prompt += `\n选项：${options.map((o, i) => `${String.fromCharCode(65 + i)}. ${o}`).join(' ')}`;
-    }
+      if (options && options.length > 0 && !fill && !short) {
+        prompt += `\n选项：${options.map((o, i) => `${String.fromCharCode(65 + i)}. ${o}`).join(' ')}`;
+      }
 
-    prompt += `
+      prompt += `
 
 要求：
 1. 只需要给出正确答案，不需要解析
 2. 严格按照以下JSON格式输出，不要输出其他任何内容
-输出格式：{"answer":["答案1"]}
-- 单选题和判断题 answer 数组只有1个元素，多选题有多个
-- 填空题和简答题 answer 数组只有1个元素
-- 必须返回选项的完整文本内容，不要返回字母编号
-- 不要输出JSON以外的任何内容`;
+输出格式：{"answer":["答案1"]}`;
 
-    const url = provider.base_url.replace(/\/+$/, '') + '/chat/completions';
-    const timeoutMs = Math.max(10000, Math.min(300000, (timeoutSec || 30) * 1000));
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-    // 检测题目中的图片 URL，构建 multimodal content
-    const imageUrls = extractImageUrls(content);
-    const userContent = imageUrls.length > 0
-      ? buildUserContent(stripImageUrls(prompt), imageUrls)
-      : prompt;
-
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${provider.api_key}`,
-        },
-        body: JSON.stringify({
-          model: provider.model,
-          messages: [
-            { role: 'system', content: '你是一个答题助手，只输出JSON格式的结果。' },
-            { role: 'user', content: userContent },
-          ],
-          temperature: 0.1,
-          stream: false,
-        }),
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (!response.ok) return null;
-
-      const data = await response.json();
-      const reply = data.choices?.[0]?.message?.content || '';
-      const jsonMatch = reply.match(/\{[\s\S]*\}/);
-      if (!jsonMatch) return null;
-
-      let answers = null;
-      try {
-        const parsed = JSON.parse(jsonMatch[0]);
-        if (Array.isArray(parsed.answer) && parsed.answer.length > 0) {
-          answers = parsed.answer.map(a => String(a).trim());
-        }
-      } catch {
-        // Try regex fallback
-        const ansMatch = reply.match(/"answer"\s*:\s*\[([\s\S]*?)\]/);
-        if (ansMatch) {
-          const items = [];
-          const re = /"((?:[^"\\]|\\.)*)"/g;
-          let m;
-          while ((m = re.exec(ansMatch[1])) !== null) items.push(m[1]);
-          if (items.length > 0) answers = items;
-        }
-      }
-
-      if (!answers || answers.length === 0) return null;
-
-      // Normalize answers: strip letter prefixes, match to full option text
-      answers = normalizeAnswers(answers, type, options);
-      return answers;
-    } catch {
-      clearTimeout(timeoutId);
-      return null;
-    }
-  }
-
-  // Normalize AI answers: convert letter indices to full option text, strip prefixes
-  function normalizeAnswers(answer, type, options) {
-    if (!answer || answer.length === 0) return answer;
-
-    // For choice/judgement questions with options: map letters to full text
-    if (options && options.length > 0 && ['单选题', '多选题', '判断题', 'single', 'multiple', 'judgement'].includes(type)) {
-      const letterMap = {};
-      options.forEach((opt, i) => {
-        const letter = String.fromCharCode(65 + i);
-        letterMap[letter] = opt;
-        // Also map "A. xxx" -> "xxx" for prefix stripping
-        const prefixMatch = opt.match(/^[A-Z][.\s、·:：]+(.+)/);
-        if (prefixMatch) {
-          letterMap[letter] = prefixMatch[1].trim();
-        }
-      });
-
-      return answer.map(a => {
-        const trimmed = a.trim();
-        // Pure letter: "A" -> full option text
-        if (/^[A-Za-z]$/.test(trimmed) && letterMap[trimmed.toUpperCase()]) {
-          return letterMap[trimmed.toUpperCase()];
-        }
-        // Already matches an option exactly
-        if (options.includes(trimmed)) return trimmed;
-        // Strip letter prefix: "A. xxx" -> "xxx"
-        const stripped = trimmed.replace(/^[A-Za-z][.\s、·:：]+/, '').trim();
-        if (options.includes(stripped)) return stripped;
-        // Fuzzy match: compare stripped text against stripped options
-        for (const opt of options) {
-          const optText = opt.replace(/^[A-Z][.\s、·:：]+/, '').trim();
-          if (optText === trimmed || optText.includes(trimmed) || trimmed.includes(optText)) {
-            return opt;
-          }
-        }
-        return stripped || a;
-      });
-    }
-
-    // For non-choice questions: just strip letter prefixes
-    return answer.map(a => {
-      const stripped = String(a).trim().replace(/^[A-Za-z][.\s、·:：]+/, '').trim();
-      return stripped || a;
-    });
-  }
-
-  // Normalize options: split single-element arrays with \n, strip trailing dashes, remove letter prefixes
-  function normalizeOptions(options) {
-    if (!Array.isArray(options)) return options;
-    const result = [];
-    for (const opt of options) {
-      if (typeof opt === 'string' && opt.includes('\n')) {
-        // Split "对\n错" into ["对", "错"]
-        const parts = opt.split('\n').map(s => s.trim()).filter(Boolean);
-        result.push(...parts);
-      } else {
-        result.push(opt);
-      }
-    }
-
-    // Detect and remove letter prefixes like "A.", "A、", "A:", "A " etc.
-    // Pattern: single letter followed by punctuation/space, then optional content
-    const cleaned = [];
-    let hasLetterPrefix = false;
-
-    // First pass: check if options have letter prefixes
-    for (const opt of result) {
-      if (typeof opt === 'string' && /^[A-Za-z][.\s、·:：]/.test(opt.trim())) {
-        hasLetterPrefix = true;
-        break;
-      }
-    }
-
-    // Second pass: remove letter prefixes if detected
-    if (hasLetterPrefix) {
-      for (const opt of result) {
-        if (typeof opt === 'string') {
-          // Remove letter prefix: "A. xxx" -> "xxx", "A." -> "" (empty)
-          const stripped = opt.trim().replace(/^[A-Za-z][.\s、·:：]*\s*/, '').trim();
-          // Only add if there's actual content after stripping
-          if (stripped) {
-            cleaned.push(stripped);
+      if (fill) {
+        if (needStrictFill) {
+          prompt += `
+- 本题是填空题，共有 ${blankCount} 个空（answer_1 到 answer_${blankCount}），必须按题面空位顺序返回 ${blankCount} 个答案
+- answer 数组必须正好有 ${blankCount} 个元素，每个元素对应一个空
+- 不要把多个空合并成一个字符串，不要额外添加分隔符
+- 示例：{"answer":["第1空答案","第2空答案","第3空答案"]}
+- 示例仅展示结构，实际 answer 元素数量必须等于 ${blankCount}`;
+          if (strict) {
+            prompt += `\n- 上一次返回的 answer 数量不等于 ${blankCount}，请严格纠正`;
           }
         } else {
-          cleaned.push(opt);
+          prompt += `\n- 填空题 answer 数组只有1个元素，为答案文本`;
         }
+      } else if (short) {
+        prompt += `\n- 简答题 answer 数组只有1个元素，为完整答案文本`;
+      } else {
+        prompt += `
+- 单选题和判断题 answer 数组只有1个元素，多选题有多个
+- 必须返回选项的完整文本内容，不要返回字母编号`;
       }
-    } else {
-      cleaned.push(...result);
+
+      prompt += `
+- 答案中不要使用双引号，如果必须引用请用单引号
+- 不要输出JSON以外的任何内容`;
+      return prompt;
     }
 
-    // Strip trailing dashes: "选项A-" -> "选项A"
-    return cleaned.map(s => {
-      if (typeof s === 'string') return s.replace(/-\s*$/, '').trim();
-      return s;
-    }).filter(Boolean);
+    async function request(prompt) {
+      const url = provider.base_url.replace(/\/+$/, '') + '/chat/completions';
+      const timeoutMs = Math.max(10000, Math.min(300000, (timeoutSec || 30) * 1000));
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+      // 检测题目中的图片 URL，构建 multimodal content
+      const imageUrls = extractImageUrls(content);
+      const userContent = imageUrls.length > 0
+        ? buildUserContent(stripImageUrls(prompt), imageUrls)
+        : prompt;
+
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${provider.api_key}`,
+          },
+          body: JSON.stringify({
+            model: provider.model,
+            messages: [
+              { role: 'system', content: '你是一个答题助手，只输出JSON格式的结果。' },
+              { role: 'user', content: userContent },
+            ],
+            temperature: 0.1,
+            stream: false,
+          }),
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (!response.ok) return null;
+
+        const data = await response.json();
+        const reply = data.choices?.[0]?.message?.content || '';
+        const jsonMatch = reply.match(/\{[\s\S]*\}/);
+        if (!jsonMatch) return null;
+
+        let raw = null;
+        try {
+          const parsed = JSON.parse(jsonMatch[0]);
+          if (Array.isArray(parsed.answer)) {
+            raw = parsed.answer;
+          } else if (parsed.answer !== undefined && parsed.answer !== null) {
+            raw = [String(parsed.answer)];
+          }
+        } catch {
+          // Try regex fallback
+          const ansMatch = reply.match(/"answer"\s*:\s*\[([\s\S]*?)\]/);
+          if (ansMatch) {
+            const items = [];
+            const re = /"((?:[^"\\]|\\.)*)"/g;
+            let m;
+            while ((m = re.exec(ansMatch[1])) !== null) items.push(m[1]);
+            if (items.length > 0) raw = items;
+          }
+        }
+
+        if (!raw || raw.length === 0) return null;
+
+        return normalizeAnswers(raw, type, options, blankCount);
+      } catch {
+        clearTimeout(timeoutId);
+        return null;
+      }
+    }
+
+    let answers = await request(buildPrompt(false));
+    if (needStrictFill && !validFillAnswers(answers, blankCount)) {
+      answers = await request(buildPrompt(true));
+    }
+    if (needStrictFill && !validFillAnswers(answers, blankCount)) return null;
+    if (!answers || answers.length === 0) return null;
+    return answers;
   }
 
   // Save AI result to local DB
-  function saveToLocalDB(db, content, type, options, answers) {
+  function saveToLocalDB(db, content, type, options, answers, opts = {}) {
     try {
-      const typeMap = {
-        '单选': '单选题', '多选': '多选题', '判断': '判断题',
-        '填空': '填空题', '简答': '简答题',
-        'single': '单选题', 'multiple': '多选题', 'judgement': '判断题',
-        'completion': '填空题', 'essay': '简答题',
-      };
-      const normalizedType = typeMap[type] || type || '单选题';
+      const normalizedType = normalizeType(type) || '单选题';
       const normalizedContent = normalizeContent(content);
       const hash = md5(normalizedType + normalizedContent);
       const now = localNow();
 
       // Check if already exists (including trash)
-      const existing = db.prepare('SELECT id FROM data_questions WHERE md5 = ? LIMIT 1').get(hash);
-      if (existing) return;
+      const existing = db.prepare('SELECT id, answers FROM data_questions WHERE md5 = ? LIMIT 1').get(hash);
+      if (existing) {
+        // 旧缓存修复：多空填空题如果只存了一个字符串，AI 重新拿到有效数组后更新它。
+        if (opts.replaceInvalid && isFillType(normalizedType) && opts.blankCount > 1) {
+          const oldAnswers = safeParse(existing.answers);
+          if (!Array.isArray(oldAnswers) || oldAnswers.length !== opts.blankCount) {
+            db.prepare('UPDATE data_questions SET answers = ?, updated_at = ? WHERE id = ?')
+              .run(JSON.stringify(answers), now, existing.id);
+          }
+        }
+        return;
+      }
 
       // Normalize options before saving
       let normalizedOpts = normalizeOptions(options);
       // 填空题和简答题本身没有选项，置空避免存入垃圾数据
-      if (['填空题', '简答题', 'completion', 'essay'].includes(normalizedType)) {
+      if (isFillType(normalizedType) || isShortType(normalizedType)) {
         normalizedOpts = null;
       }
 
@@ -441,25 +375,15 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
   function normalizeAnswerForYatori(row) {
     const answers = safeParse(row.answers);
     if (!Array.isArray(answers)) return [];
-    // Strip letter prefixes like "A. xxx" -> "xxx"
+    const type = normalizeType(row.type);
     return answers.map(a => {
       const s = String(a).trim();
-      // If it's a single letter, it might be an un-normalized letter index — skip stripping
+      if (isFillType(type) || isShortType(type)) return s;
+      // 选择题如果是纯字母，可能是未归一化的选项索引，保留原样
       if (/^[A-Za-z]$/.test(s)) return s;
       const stripped = s.replace(/^[A-Za-z][.\s、·:：]+/, '').trim();
       return stripped || s;
-    });
-  }
-
-  // Type mapping for yatori response
-  function yatoriType(type) {
-    if (!type) return '单选';
-    if (type.includes('单选')) return '单选';
-    if (type.includes('多选')) return '多选';
-    if (type.includes('判断')) return '判断';
-    if (type.includes('填空')) return '填空';
-    if (type.includes('简答')) return '简答';
-    return '单选';
+    }).filter(Boolean);
   }
 
   function todayStr() {
@@ -480,6 +404,12 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
     const db = getDb();
     const config = getExternalConfig(db);
     const start = Date.now();
+    const canonicalType = normalizeType(type) || type || '';
+    const fill = isFillType(canonicalType);
+    const short = isShortType(canonicalType);
+    const blankCount = fill
+      ? extractBlankIds(content, source === 'yatori' ? options : null).length
+      : 0;
 
     // Check if source is enabled
     if (source === 'yatori' && !config.yatori_enabled) {
@@ -493,10 +423,12 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
     stats[source].total++;
 
     // 1. Search local DB
-    const local = findInLocalDB(db, content, type);
+    const local = findInLocalDB(db, content, canonicalType);
     if (local) {
       const answers = normalizeAnswerForYatori(local);
-      if (answers.length > 0) {
+      // 多空填空题：旧缓存可能只有一个字符串，数量不匹配时视为失效，继续走 AI
+      const localValid = !fill || blankCount <= 1 || answers.length === blankCount;
+      if (answers.length > 0 && localValid) {
         const costMs = Date.now() - start;
         stats[source].local++;
         logQuery(db, source, content, type, 'local', answers, costMs);
@@ -512,30 +444,32 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
 
     await aiSemaphore.acquire();
     try {
-      // Normalize content/options before sending to AI (strip trailing dashes, etc.)
-      const cleanContent = normalizeContent(content) || content;
-      // 填空题和简答题不需要选项，置空避免 OCS 传入的 JS 代码污染 AI prompt
-      const cleanOptions = ['填空题', '简答题', 'completion', 'essay'].includes(type)
-        ? null
-        : normalizeOptions(options);
-      const aiAnswers = await callAIForAnswer(db, cleanContent, type, cleanOptions, config.ai_timeout);
+      // 题面归一化只用于 AI；缓存 key 仍使用原始 content，避免改变历史缓存命中。
+      const normalizedBase = normalizeContent(content) || content;
+      const cleanContent = fill ? normalizeFillContent(normalizedBase) : normalizedBase;
+      // 填空题和简答题不需要选项，且空位 ID 不能当选项传给 AI
+      const cleanOptions = fill || short ? null : normalizeOptions(options);
+      const aiAnswers = await callAIForAnswer(db, cleanContent, canonicalType, cleanOptions, blankCount, config.ai_timeout);
       const costMs = Date.now() - start;
 
       if (aiAnswers && aiAnswers.length > 0) {
         stats[source].ai++;
         logQuery(db, source, content, type, 'ai', aiAnswers, costMs);
 
-        // Auto-save
+        // Auto-save：使用原始 content，保证与本地查询的缓存 key 一致
         if (config.auto_save) {
-          saveToLocalDB(db, cleanContent, type, cleanOptions, aiAnswers);
+          saveToLocalDB(db, content, canonicalType, cleanOptions, aiAnswers, {
+            replaceInvalid: true,
+            blankCount,
+          });
         }
 
-        return { answers: aiAnswers, type: type || '单选题', source: 'ai', costMs };
+        return { answers: aiAnswers, type: canonicalType || type || '单选题', source: 'ai', costMs };
       }
 
       stats[source].notFound++;
       logQuery(db, source, content, type, 'not_found', [], costMs);
-      return { answers: [], type: type || '', source: 'not_found', costMs };
+      return { answers: [], type: canonicalType || type || '', source: 'not_found', costMs };
     } finally {
       aiSemaphore.release();
     }
@@ -581,16 +515,13 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
   // POST /api/external/yatori
   router.post('/yatori', externalGuard, async (req, res) => {
     try {
-      const { type, content, hash, options } = req.body;
-      if (!content && !hash) {
+      const parsed = yatoriAdapter.parseRequest(req);
+      if (!parsed.content && !parsed.hash) {
         return res.status(400).json({ type: '单选', answers: [] });
       }
 
-      const result = await queryQuestion('yatori', content, type, options);
-      res.json({
-        type: yatoriType(result.type || type),
-        answers: result.answers,
-      });
+      const result = await queryQuestion('yatori', parsed.content, parsed.type, parsed.options);
+      res.json(yatoriAdapter.formatResponse(result, parsed.type));
     } catch (err) {
       console.error('[external] Yatori 查询错误:', err.message);
       res.json({ type: '单选', answers: [] });
@@ -602,27 +533,13 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
   // GET /api/external/ocs
   router.get('/ocs', externalGuard, async (req, res) => {
     try {
-      const { title, type, options: optStr } = req.query;
-      if (!title) {
+      const parsed = ocsAdapter.parseRequest(req.query);
+      if (!parsed.title) {
         return res.json({ code: 0, msg: '缺少 title 参数' });
       }
 
-      let options = null;
-      if (optStr) {
-        try { options = JSON.parse(optStr); } catch {
-          options = optStr.split('\\n').filter(Boolean);
-        }
-      }
-
-      const result = await queryQuestion('ocs', title, type, options);
-      res.json({
-        code: result.source === 'disabled' ? 0 : 1,
-        question: escapeHtml(title),
-        answer: result.answers.length > 0 ? result.answers.join('#') : '',
-        answers: result.answers,
-        source: result.source,
-        msg: result.source === 'not_found' ? '未找到答案' : (result.source === 'disabled' ? '接口已禁用' : 'ok'),
-      });
+      const result = await queryQuestion('ocs', parsed.title, parsed.type, parsed.options);
+      res.json(ocsAdapter.formatResponse(result, parsed.title));
     } catch (err) {
       console.error('[external] OCS 查询错误:', err.message);
       res.json({ code: 0, msg: '服务器错误' });
@@ -632,20 +549,13 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
   // POST /api/external/ocs (also support POST)
   router.post('/ocs', externalGuard, async (req, res) => {
     try {
-      const { title, type, options } = req.body;
-      if (!title) {
+      const parsed = ocsAdapter.parseRequest(req.body);
+      if (!parsed.title) {
         return res.json({ code: 0, msg: '缺少 title 参数' });
       }
 
-      const result = await queryQuestion('ocs', title, type, options);
-      res.json({
-        code: result.source === 'disabled' ? 0 : 1,
-        question: escapeHtml(title),
-        answer: result.answers.length > 0 ? result.answers.join('#') : '',
-        answers: result.answers,
-        source: result.source,
-        msg: result.source === 'not_found' ? '未找到答案' : (result.source === 'disabled' ? '接口已禁用' : 'ok'),
-      });
+      const result = await queryQuestion('ocs', parsed.title, parsed.type, parsed.options);
+      res.json(ocsAdapter.formatResponse(result, parsed.title));
     } catch (err) {
       console.error('[external] OCS 查询错误:', err.message);
       res.json({ code: 0, msg: '服务器错误' });
