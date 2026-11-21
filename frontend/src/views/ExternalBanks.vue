@@ -72,13 +72,16 @@ const yatoriUrl = computed(() => `${baseUrl.value}/api/external/yatori?token=${c
 const ocsUrl = computed(() => `${baseUrl.value}/api/external/ocs`)
 
 // OCS config JSON for copy
+// type 使用 GM_xmlhttpRequest 走油猴特权 API，绕过页面级 CORS / 混合内容拦截（fetch 会报 Failed to fetch）
 const ocsConfigJson = computed(() => JSON.stringify([{
   name: '题库管理系统',
+  homepage: baseUrl.value,
   url: ocsUrl.value,
   method: 'get',
+  type: 'GM_xmlhttpRequest',
   contentType: 'json',
   data: { token: config.external_api_key, title: '${title}', type: '${type}', options: '${options}' },
-  handler: "return (res) => res.code === 1 ? [res.question, res.answer] : undefined"
+  handler: "return (res) => res.code === 1 ? [res.question, res.answer] : [res.msg, undefined]"
 }], null, 2))
 
 // Yatori config YAML for copy
