@@ -619,13 +619,17 @@ apiQueSetting:
 ```json
 [{
   "name": "题库管理系统",
+  "homepage": "http://localhost:3000",
   "url": "http://localhost:3000/api/external/ocs",
   "method": "get",
+  "type": "GM_xmlhttpRequest",
   "contentType": "json",
   "data": { "token": "<接口密钥>", "title": "${title}", "type": "${type}", "options": "${options}" },
-  "handler": "return (res) => res.code === 1 ? [res.question, res.answer] : undefined"
+  "handler": "return (res) => res.code === 1 ? [res.question, res.answer] : [res.msg, undefined]"
 }]
 ```
+
+> `type: "GM_xmlhttpRequest"` 走油猴特权 API 发请求，不受页面级 CORS、混合内容（HTTPS 页面请求 HTTP 接口）和私网访问限制约束；默认 `fetch` 在这些场景下会报 `TypeError: Failed to fetch`。`handler` 在查不到答案时返回 `res.msg` 提示（如「未找到答案」），而不是静默无结果。
 
 「题库对接」页的接入地址与配置示例会**自动填入当前密钥**，直接复制即可使用。
 

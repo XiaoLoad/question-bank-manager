@@ -208,13 +208,17 @@ apiQueSetting:
 ```json
 [{
   "name": "题库管理系统",
+  "homepage": "http://localhost:3000",
   "url": "http://localhost:3000/api/external/ocs",
   "method": "get",
+  "type": "GM_xmlhttpRequest",
   "contentType": "json",
   "data": { "token": "<接口密钥>", "title": "${title}", "type": "${type}", "options": "${options}" },
-  "handler": "return (res) => res.code === 1 ? [res.question, res.answer] : undefined"
+  "handler": "return (res) => res.code === 1 ? [res.question, res.answer] : [res.msg, undefined]"
 }]
 ```
+
+> `type: "GM_xmlhttpRequest"` 走油猴特权 API 发请求，可绕过学习页面上的跨域与混合内容拦截——使用默认 `fetch` 时，HTTPS 页面请求本系统的 HTTP 地址会报 `TypeError: Failed to fetch`。
 
 对接后的查询流程：本地题库优先，未命中时由 AI 兜底作答并自动入库，逐步扩充题库。
 
