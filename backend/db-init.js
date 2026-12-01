@@ -83,19 +83,26 @@ db.exec(`
     updated_at  DATETIME
   );
 
-  CREATE TABLE IF NOT EXISTS external_logs (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    source      TEXT NOT NULL,
-    content     TEXT NOT NULL,
-    type        TEXT,
-    result      TEXT NOT NULL,
-    answer      TEXT,
-    cost_ms     INTEGER,
-    created_at  DATETIME
+  CREATE TABLE IF NOT EXISTS ai_call_logs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    scene         TEXT NOT NULL,
+    caller        TEXT NOT NULL,
+    user_id       INTEGER,
+    provider      TEXT,
+    model         TEXT,
+    raw_response  TEXT,
+    reasoning     TEXT,
+    answer        TEXT,
+    result        TEXT NOT NULL,
+    content       TEXT,
+    type          TEXT,
+    cost_ms       INTEGER,
+    created_at    DATETIME
   );
 
-  CREATE INDEX IF NOT EXISTS idx_ext_logs_created ON external_logs(created_at);
-  CREATE INDEX IF NOT EXISTS idx_ext_logs_source ON external_logs(source);
+  CREATE INDEX IF NOT EXISTS idx_ai_logs_created ON ai_call_logs(created_at);
+  CREATE INDEX IF NOT EXISTS idx_ai_logs_scene ON ai_call_logs(scene);
+  CREATE INDEX IF NOT EXISTS idx_ai_logs_result ON ai_call_logs(result);
 
   CREATE TABLE IF NOT EXISTS users (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -179,7 +186,7 @@ console.log('[db-init]   - data_questions 表已就绪');
 console.log('[db-init]   - data_categories 表已就绪（默认分类）');
 console.log('[db-init]   - ai_providers 表已就绪（AI 服务商配置）');
 console.log('[db-init]   - external_config 表已就绪（题库对接配置）');
-console.log('[db-init]   - external_logs 表已就绪（对接查询日志）');
+console.log('[db-init]   - ai_call_logs 表已就绪（统一 AI 调用日志）');
 console.log('[db-init]   - users 表已就绪（用户管理）');
 console.log('[db-init]   - site_settings 表已就绪（网站设置）');
 console.log('[db-init]   - 默认管理员账号: admin / admin123');

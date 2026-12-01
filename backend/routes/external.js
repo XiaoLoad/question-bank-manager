@@ -44,7 +44,7 @@ class Semaphore {
   get waiting() { return this._queue.length; }
 }
 
-module.exports = function (getDb, { md5, safeParse, sendError, localNow, extractImageUrls, stripImageUrls, buildUserContent }) {
+module.exports = function (getDb, { md5, safeParse, sendError, localNow, extractImageUrls, stripImageUrls, buildUserContent, logAiCall }) {
   const router = express.Router();
 
   // CORS middleware for all external routes (OCS/yatori cross-origin requests)
@@ -102,15 +102,26 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
     `).run(key, JSON.stringify(value), now);
   }
 
-  function logQuery(db, source, content, type, result, answer, costMs) {
-    try {
-      db.prepare(`
-        INSERT INTO external_logs (source, content, type, result, answer, cost_ms, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(source, content, type || '', result, Array.isArray(answer) ? answer.join(', ') : (answer || ''), costMs, localNow());
-    } catch (e) {
-      console.error('[external] 写入日志失败:', e.message);
-    }
+  // 统一写入 AI 调用日志（第三方答题场景）
+  // aiMeta: { raw_response, reasoning, provider, model }，仅 AI 兜底时有值
+  function logQuery(db, source, content, type, result, answer, costMs, aiMeta = {}) {
+    const scene = source === 'yatori' ? 'external_yatori'
+      : source === 'ocs' ? 'external_ocs' : `external_${source || 'unknown'}`;
+    const caller = source === 'yatori' ? 'Yatori'
+      : source === 'ocs' ? 'OCS' : (source || '未知');
+    logAiCall(db, {
+      scene,
+      caller,
+      result,
+      content: content || '',
+      type: type || '',
+      answer: JSON.stringify(Array.isArray(answer) ? answer : (answer ? [answer] : [])),
+      cost_ms: costMs,
+      provider: aiMeta.provider ?? null,
+      model: aiMeta.model ?? null,
+      raw_response: aiMeta.raw_response ?? null,
+      reasoning: aiMeta.reasoning ?? null,
+    });
   }
 
   // Search local DB: fuzzy match by content + type
@@ -199,6 +210,9 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
     } catch {}
     if (!provider || !provider.model) return null;
 
+    // 记录本次 AI 调用的原始响应与推理过程（供统一日志落库）
+    const lastMeta = { provider: provider.name, model: provider.model, raw_response: null, reasoning: null };
+
     const fill = isFillType(type);
     const short = isShortType(type);
     const needStrictFill = fill && blankCount > 1;
@@ -284,7 +298,11 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
         if (!response.ok) return null;
 
         const data = await response.json();
-        const reply = data.choices?.[0]?.message?.content || '';
+        const message = data.choices?.[0]?.message || {};
+        const reply = message.content || '';
+        // 采集 LLM 原始回复与推理过程（思考模式模型返回 reasoning_content）
+        lastMeta.raw_response = reply;
+        lastMeta.reasoning = message.reasoning_content ?? null;
         const jsonMatch = reply.match(/\{[\s\S]*\}/);
         if (!jsonMatch) return null;
 
@@ -323,7 +341,8 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
     }
     if (needStrictFill && !validFillAnswers(answers, blankCount)) return null;
     if (!answers || answers.length === 0) return null;
-    return answers;
+    // 携带本次调用的原始响应/推理过程供统一日志落库（严格模式重试后取最后一次）
+    return { answers, meta: { ...lastMeta } };
   }
 
   // Save AI result to local DB
@@ -449,12 +468,14 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
       const cleanContent = fill ? normalizeFillContent(normalizedBase) : normalizedBase;
       // 填空题和简答题不需要选项，且空位 ID 不能当选项传给 AI
       const cleanOptions = fill || short ? null : normalizeOptions(options);
-      const aiAnswers = await callAIForAnswer(db, cleanContent, canonicalType, cleanOptions, blankCount, config.ai_timeout);
+      const aiResult = await callAIForAnswer(db, cleanContent, canonicalType, cleanOptions, blankCount, config.ai_timeout);
+      const aiAnswers = aiResult?.answers;
+      const aiMeta = aiResult?.meta || {};
       const costMs = Date.now() - start;
 
       if (aiAnswers && aiAnswers.length > 0) {
         stats[source].ai++;
-        logQuery(db, source, content, type, 'ai', aiAnswers, costMs);
+        logQuery(db, source, content, type, 'ai', aiAnswers, costMs, aiMeta);
 
         // Auto-save：使用原始 content，保证与本地查询的缓存 key 一致
         if (config.auto_save) {
@@ -468,7 +489,7 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
       }
 
       stats[source].notFound++;
-      logQuery(db, source, content, type, 'not_found', [], costMs);
+      logQuery(db, source, content, type, 'not_found', [], costMs, aiMeta);
       return { answers: [], type: canonicalType || type || '', source: 'not_found', costMs };
     } finally {
       aiSemaphore.release();
@@ -616,17 +637,18 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
       let dbStats = { yatori: { total: 0, local: 0, ai: 0 }, ocs: { total: 0, local: 0, ai: 0 } };
       try {
         const rows = db.prepare(`
-          SELECT source, result, COUNT(*) as cnt
-          FROM external_logs
-          WHERE date(created_at) = ?
-          GROUP BY source, result
+          SELECT scene, result, COUNT(*) as cnt
+          FROM ai_call_logs
+          WHERE scene IN ('external_yatori', 'external_ocs') AND date(created_at) = ?
+          GROUP BY scene, result
         `).all(today);
         for (const r of rows) {
-          if (dbStats[r.source]) {
-            dbStats[r.source].total += r.cnt;
-            if (r.result === 'local') dbStats[r.source].local = r.cnt;
-            if (r.result === 'ai') dbStats[r.source].ai = r.cnt;
-            if (r.result === 'not_found') dbStats[r.source].notFound = r.cnt;
+          const source = r.scene === 'external_yatori' ? 'yatori' : r.scene === 'external_ocs' ? 'ocs' : null;
+          if (source && dbStats[source]) {
+            dbStats[source].total += r.cnt;
+            if (r.result === 'local') dbStats[source].local = r.cnt;
+            if (r.result === 'ai') dbStats[source].ai = r.cnt;
+            if (r.result === 'not_found') dbStats[source].notFound = r.cnt;
           }
         }
       } catch {}
@@ -653,20 +675,22 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
 
   // ========== Logs Endpoint ==========
 
-  // GET /api/external/logs
+  // GET /api/external/logs —— 题库对接页「最近 50 条」预览
+  // 数据源为统一的 ai_call_logs，映射为预览所需的旧字段格式
   router.get('/logs', (req, res) => {
     try {
       const db = getDb();
       const limit = Math.max(1, Math.min(200, parseInt(req.query.limit) || 50));
-      const source = req.query.source; // optional filter
-      const result = req.query.result; // optional filter
+      const source = req.query.source; // yatori / ocs
+      const result = req.query.result;
 
-      let sql = 'SELECT * FROM external_logs WHERE 1=1';
+      let sql = `SELECT scene, caller, result, content, type, answer, cost_ms, created_at
+                 FROM ai_call_logs WHERE scene IN ('external_yatori', 'external_ocs')`;
       const params = [];
 
-      if (source && ['yatori', 'ocs'].includes(source)) {
-        sql += ' AND source = ?';
-        params.push(source);
+      if (source === 'yatori' || source === 'ocs') {
+        sql += ' AND scene = ?';
+        params.push(`external_${source}`);
       }
       if (result && ['local', 'ai', 'not_found'].includes(result)) {
         sql += ' AND result = ?';
@@ -676,27 +700,17 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
       sql += ' ORDER BY id DESC LIMIT ?';
       params.push(limit);
 
-      const rows = db.prepare(sql).all(...params);
+      const rows = db.prepare(sql).all(...params).map(r => ({
+        source: r.scene === 'external_yatori' ? 'yatori' : 'ocs',
+        result: r.result,
+        content: r.content,
+        type: r.type,
+        answer: (() => { try { return (JSON.parse(r.answer || '[]') || []).join(', '); } catch { return r.answer || ''; } })(),
+        cost_ms: r.cost_ms,
+        created_at: r.created_at,
+      }));
       res.json(rows);
     } catch (err) { sendError(res, err, 'GET /api/external/logs'); }
-  });
-
-  // DELETE /api/external/logs
-  router.delete('/logs', (req, res) => {
-    try {
-      const db = getDb();
-      const days = req.body.days !== undefined ? parseInt(req.body.days) : 30;
-      if (days === 0) {
-        const result = db.prepare('DELETE FROM external_logs').run();
-        res.json({ message: `已清空 ${result.changes} 条日志` });
-      } else {
-        // cutoff 必须与 localNow 写入格式一致（本地时区无后缀），不能用 toISOString（UTC），
-        // 否则非 UTC 时区服务器上会多删最多 8 小时的日志
-        const cutoff = localNow(new Date(Date.now() - days * 86400000));
-        const result = db.prepare('DELETE FROM external_logs WHERE created_at < ?').run(cutoff);
-        res.json({ message: `已清理 ${result.changes} 条日志` });
-      }
-    } catch (err) { sendError(res, err, 'DELETE /api/external/logs'); }
   });
 
   return router;

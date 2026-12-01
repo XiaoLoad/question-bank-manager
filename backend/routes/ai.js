@@ -7,7 +7,7 @@ const BUILT_IN_PROVIDERS = [
   { name: '豆包', base_url: 'https://ark.cn-beijing.volces.com/api/v3' },
 ];
 
-module.exports = function (getDb, { md5, sendError, localNow, extractImageUrls, stripImageUrls, buildUserContent, pickReferer }, auth) {
+module.exports = function (getDb, { md5, sendError, localNow, extractImageUrls, stripImageUrls, buildUserContent, pickReferer, logAiCall }, auth) {
   const router = express.Router();
 
   // 解析题目 images 字段（JSON 数组字符串），提取可用的图片 URL
@@ -330,6 +330,7 @@ module.exports = function (getDb, { md5, sendError, localNow, extractImageUrls, 
         .replace(/\{category\}/g, category);
 
       const url = provider.base_url.replace(/\/+$/, '') + '/chat/completions';
+      const analyzeStart = Date.now();
       const controller = new AbortController();
       const timeoutMs = Math.max(10000, Math.min(600000, parseInt(timeout) || 120000));
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -379,6 +380,7 @@ module.exports = function (getDb, { md5, sendError, localNow, extractImageUrls, 
 
       const data = await response.json();
       const reply = data.choices?.[0]?.message?.content || '';
+      const reasoningContent = data.choices?.[0]?.message?.reasoning_content ?? null;
 
       const rawResponse = reply;
       let analysis = '', answer = [];
@@ -551,6 +553,29 @@ module.exports = function (getDb, { md5, sendError, localNow, extractImageUrls, 
         } catch {}
       }
 
+      // 统一 AI 调用日志
+      let analyzeCaller = '未知';
+      if (userId) {
+        try {
+          const u = db.prepare('SELECT display_name, username FROM users WHERE id = ?').get(userId);
+          analyzeCaller = u?.display_name || u?.username || `用户#${userId}`;
+        } catch {}
+      }
+      logAiCall(db, {
+        scene: 'analyze',
+        caller: analyzeCaller,
+        user_id: userId ?? null,
+        provider: provider.name,
+        model: provider.model,
+        raw_response: rawResponse,
+        reasoning: reasoningContent,
+        answer: JSON.stringify({ analysis, answer }),
+        result: 'success',
+        content: content,
+        type: type,
+        cost_ms: Date.now() - analyzeStart,
+      });
+
       res.json({ analysis, answer, model: provider.model, provider: provider.name, rawResponse, cached: false });
     } catch (err) { sendError(res, err, 'POST /api/ai/analyze'); }
   });
@@ -676,6 +701,7 @@ module.exports = function (getDb, { md5, sendError, localNow, extractImageUrls, 
 
       // 调用 AI API（流式）
       const url = provider.base_url.replace(/\/+$/, '') + '/chat/completions';
+      const streamStart = Date.now();
       const timeoutMs = Math.max(10000, Math.min(600000, parseInt(timeout) || 120000));
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -720,8 +746,9 @@ module.exports = function (getDb, { md5, sendError, localNow, extractImageUrls, 
         return res.end();
       }
 
-      // 流式读取
+      // 流式读取：content 为最终回答，reasoning_content 为推理过程（思考模式模型）
       let fullContent = '';
+      let fullReasoning = '';
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -740,11 +767,15 @@ module.exports = function (getDb, { md5, sendError, localNow, extractImageUrls, 
             if (data === '[DONE]') continue;
             try {
               const parsed = JSON.parse(data);
-              const delta = parsed.choices?.[0]?.delta?.content || '';
-              if (delta) {
-                fullContent += delta;
-                res.write(`data: ${JSON.stringify({ type: 'chunk', content: delta })}\n\n`);
+              const delta = parsed.choices?.[0]?.delta || {};
+              const piece = delta.content || '';
+              if (piece) {
+                fullContent += piece;
+                res.write(`data: ${JSON.stringify({ type: 'chunk', content: piece })}\n\n`);
               }
+              // 推理过程独立累积（DeepSeek 等思考模式模型在 delta.reasoning_content 返回）
+              const reasoningPiece = delta.reasoning_content || '';
+              if (reasoningPiece) fullReasoning += reasoningPiece;
             } catch {}
           }
         }
@@ -783,6 +814,29 @@ module.exports = function (getDb, { md5, sendError, localNow, extractImageUrls, 
             .run(userId, 'ai_analyze', JSON.stringify({ type, content: content.substring(0, 100), provider: provider.name, model: provider.model }), localNow());
         } catch {}
       }
+
+      // 统一 AI 调用日志（流式：raw_response 为完整累积文本，reasoning 为累积的推理过程）
+      let streamCaller = '未知';
+      if (userId) {
+        try {
+          const u = db.prepare('SELECT display_name, username FROM users WHERE id = ?').get(userId);
+          streamCaller = u?.display_name || u?.username || `用户#${userId}`;
+        } catch {}
+      }
+      logAiCall(db, {
+        scene: 'analyze_stream',
+        caller: streamCaller,
+        user_id: userId ?? null,
+        provider: provider.name,
+        model: provider.model,
+        raw_response: fullContent,
+        reasoning: fullReasoning || null,
+        answer: JSON.stringify({ analysis, answer }),
+        result: 'success',
+        content: content,
+        type: type,
+        cost_ms: Date.now() - streamStart,
+      });
 
       // 发送完成信号
       res.write(`data: ${JSON.stringify({ type: 'done', analysis, answer, model: provider.model, provider: provider.name })}\n\n`);

@@ -70,4 +70,31 @@ function pickReferer(url) {
   return hit ? hit.referer : undefined;
 }
 
-module.exports = { localNow, safeParse, md5, sendError, extractImageUrls, stripImageUrls, buildUserContent, pickReferer }
+// 统一 AI 调用日志写入：第三方答题兜底、题目解析（非流式/流式）共用
+// payload: { scene, caller, user_id, provider, model, raw_response, reasoning, answer, result, content, type, cost_ms }
+function logAiCall(db, payload) {
+  try {
+    db.prepare(`INSERT INTO ai_call_logs
+      (scene, caller, user_id, provider, model, raw_response, reasoning, answer, result, content, type, cost_ms, created_at)
+      VALUES (@scene, @caller, @user_id, @provider, @model, @raw_response, @reasoning, @answer, @result, @content, @type, @cost_ms, @created_at)`)
+      .run({
+        scene: payload.scene || 'unknown',
+        caller: payload.caller || '未知',
+        user_id: payload.user_id ?? null,
+        provider: payload.provider ?? null,
+        model: payload.model ?? null,
+        raw_response: payload.raw_response ?? null,
+        reasoning: payload.reasoning ?? null,
+        answer: payload.answer ?? null,
+        result: payload.result || 'unknown',
+        content: payload.content ?? null,
+        type: payload.type ?? null,
+        cost_ms: payload.cost_ms ?? null,
+        created_at: localNow(),
+      });
+  } catch (e) {
+    console.error('[ai-log] 写入调用日志失败:', e.message);
+  }
+}
+
+module.exports = { localNow, safeParse, md5, sendError, extractImageUrls, stripImageUrls, buildUserContent, pickReferer, logAiCall }

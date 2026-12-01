@@ -113,20 +113,30 @@ CREATE TABLE external_config (
 
 存储对接接口的运行配置，键包括 `external_enabled`（总开关）、`external_api_key`（接口密钥）、`yatori_enabled`、`ocs_enabled`、`max_concurrent_ai`、`ai_timeout`、`auto_save`。首次启动会自动写入总开关与随机密钥。
 
-### external_logs（外部查询日志表）
+### ai_call_logs（统一 AI 调用日志表）
+
+所有 LLM 调用（第三方答题兜底、题目解析非流式/流式）统一记录于此，含原始回复与推理过程。旧版 `external_logs` 已在启动时自动迁移到本表并移除。
 
 ```sql
-CREATE TABLE external_logs (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    source      TEXT NOT NULL,          -- 查询来源：yatori / ocs
-    content     TEXT NOT NULL,          -- 查询的题目内容
-    type        TEXT,                   -- 题型
-    result      TEXT NOT NULL,          -- 查询结果：local / ai / not_found
-    answer      TEXT,                   -- 返回的答案
-    cost_ms     INTEGER,               -- 耗时（毫秒）
-    created_at  DATETIME
+CREATE TABLE ai_call_logs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    scene         TEXT NOT NULL,   -- external_yatori / external_ocs / analyze / analyze_stream
+    caller        TEXT NOT NULL,   -- 调用方：OCS / Yatori / 用户名
+    user_id       INTEGER,         -- 解析场景的发起人（外部调用为 NULL）
+    provider      TEXT,            -- 服务商名称
+    model         TEXT,            -- 模型名称
+    raw_response  TEXT,            -- LLM 原始回复文本
+    reasoning     TEXT,            -- 推理过程 / 思考链（思考模式模型返回）
+    answer        TEXT,            -- 最终答案 / 解析结果（JSON）
+    result        TEXT NOT NULL,   -- local / ai / not_found / success / error
+    content       TEXT,            -- 题目内容
+    type          TEXT,            -- 题型
+    cost_ms       INTEGER,         -- 耗时（毫秒）
+    created_at    DATETIME
 );
 ```
+
+管理端通过 `GET /api/ai-logs`（分页 + 场景/结果/关键词筛选）查看，仅管理员可访问，对应前端「AI 调用日志」页面。题库对接页的「最近 50 条」预览与当日统计同样读取本表。
 
 ### 性能索引
 

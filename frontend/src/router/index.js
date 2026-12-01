@@ -64,6 +64,12 @@ const routes = [
     meta: { title: '题库对接', requiresAdmin: true }
   },
   {
+    path: '/ai-logs',
+    name: 'AiLogs',
+    component: () => import('@/views/AiLogs.vue'),
+    meta: { title: 'AI 调用日志', requiresAdmin: true, hideBanner: true }
+  },
+  {
     path: '/users',
     name: 'Users',
     component: () => import('@/views/UserManagement.vue'),

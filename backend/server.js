@@ -12,6 +12,7 @@ const {
   stripImageUrls,
   buildUserContent,
   pickReferer,
+  logAiCall,
 } = require("./utils");
 
 const app = express();
@@ -235,29 +236,64 @@ function initDatabase(db) {
     )`);
   } catch {}
 
-  // Ensure external_logs table exists
+  // Ensure ai_call_logs table exists (统一 AI 调用日志：第三方答题 + 题目解析)
   try {
-    db.exec(`CREATE TABLE IF NOT EXISTS external_logs (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      source TEXT NOT NULL,
-      content TEXT NOT NULL,
-      type TEXT,
-      result TEXT NOT NULL,
-      answer TEXT,
-      cost_ms INTEGER,
-      created_at DATETIME
+    db.exec(`CREATE TABLE IF NOT EXISTS ai_call_logs (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      scene         TEXT NOT NULL,
+      caller        TEXT NOT NULL,
+      user_id       INTEGER,
+      provider      TEXT,
+      model         TEXT,
+      raw_response  TEXT,
+      reasoning     TEXT,
+      answer        TEXT,
+      result        TEXT NOT NULL,
+      content       TEXT,
+      type          TEXT,
+      cost_ms       INTEGER,
+      created_at    DATETIME
     )`);
   } catch {}
   try {
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS idx_ext_logs_created ON external_logs(created_at)`,
-    );
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_ai_logs_created ON ai_call_logs(created_at)`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_ai_logs_scene ON ai_call_logs(scene)`);
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_ai_logs_result ON ai_call_logs(result)`);
   } catch {}
+
+  // 历史数据迁移：external_logs -> ai_call_logs（仅在新表为空时执行一次）
   try {
-    db.exec(
-      `CREATE INDEX IF NOT EXISTS idx_ext_logs_source ON external_logs(source)`,
-    );
-  } catch {}
+    const extExists = db.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table' AND name='external_logs'").get().c;
+    if (extExists) {
+      const extCount = db.prepare("SELECT COUNT(*) c FROM external_logs").get().c;
+      const aiCount = db.prepare("SELECT COUNT(*) c FROM ai_call_logs").get().c;
+      if (extCount > 0 && aiCount === 0) {
+        const rows = db.prepare("SELECT * FROM external_logs ORDER BY id ASC").all();
+        const insert = db.prepare(`INSERT INTO ai_call_logs
+          (scene, caller, user_id, provider, model, raw_response, reasoning, answer, result, content, type, cost_ms, created_at)
+          VALUES (?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?, ?, ?, ?, ?)`);
+        db.transaction(() => {
+          for (const r of rows) {
+            const scene = r.source === 'yatori' ? 'external_yatori'
+              : r.source === 'ocs' ? 'external_ocs' : `external_${r.source || 'unknown'}`;
+            const caller = r.source === 'yatori' ? 'Yatori'
+              : r.source === 'ocs' ? 'OCS' : (r.source || '未知');
+            insert.run(scene, caller, r.answer || '[]', r.result || 'unknown',
+              r.content || '', r.type || '', r.cost_ms || 0, r.created_at);
+          }
+        })();
+        console.log(`[db] 已迁移 ${rows.length} 条历史查询日志到 ai_call_logs`);
+      }
+      // 迁移成功后废弃旧表（仅在数据已完整落新表时删除）
+      const newCount = db.prepare("SELECT COUNT(*) c FROM ai_call_logs").get().c;
+      if (newCount >= extCount) {
+        db.exec("DROP TABLE IF EXISTS external_logs");
+        console.log('[db] external_logs 已废弃并移除');
+      }
+    }
+  } catch (e) {
+    console.error('[db] 外部日志迁移失败:', e.message);
+  }
 
   // Ensure users table exists
   try {
@@ -493,6 +529,7 @@ const helpers = {
   extractImageUrls,
   stripImageUrls,
   buildUserContent,
+  logAiCall,
 };
 
 // Auth middleware
@@ -568,6 +605,10 @@ app.use("/api/external/logs", auth.adminRequired);
 app.use("/api/external/stats", auth.adminRequired);
 app.use("/api/external/api-key", auth.adminRequired);
 app.use("/api/external", externalRouter);
+
+// 统一 AI 调用日志（管理员只读）
+const aiLogsRouter = require("./routes/ai-logs")(getDb, helpers);
+app.use("/api/ai-logs", auth.adminRequired, aiLogsRouter);
 
 // Site settings routes (GET public, PUT admin only)
 const siteSettingsRouter = require("./routes/site-settings")(

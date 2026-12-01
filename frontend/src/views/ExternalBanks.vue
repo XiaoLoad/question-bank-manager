@@ -1,5 +1,6 @@
 <script setup>
 import { ref, reactive, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter } from 'vue-router'
 import { useApi } from '@/composables/useApi'
 import { useToastStore } from '@/stores/toast'
 import { useConfirmStore } from '@/stores/confirm'
@@ -13,6 +14,7 @@ defineOptions({ name: 'ExternalBanks' })
 
 const api = useApi()
 const toast = useToastStore()
+const router = useRouter()
 const confirmDialog = useConfirmStore()
 
 // ========== Config ==========
@@ -174,30 +176,6 @@ async function regenerateApiKey() {
     config.external_api_key = result.api_key
     toast.success(result.message || '密钥已重新生成')
     pulseGate()
-  } catch {}
-}
-
-async function clearLogs() {
-  try {
-    const result = await api.clearExternalLogs(30)
-    toast.success(result.message || '日志已清理')
-    await loadLogs()
-  } catch {}
-}
-
-async function clearAllLogs() {
-  const ok = await confirmDialog.show({
-    title: '清空查询日志',
-    message: '确定要清空所有查询日志吗？此操作不可恢复。',
-    confirmText: '清空',
-    cancelText: '取消',
-    danger: true,
-  })
-  if (!ok) return
-  try {
-    const result = await api.clearExternalLogs(0)
-    toast.success(result.message || '日志已清空')
-    await loadLogs()
   } catch {}
 }
 
@@ -956,8 +934,7 @@ onBeforeUnmount(() => {
 
       <!-- ============ 05 查询日志 ============ -->
       <section class="section" data-reveal data-nav="5">
-        <SectionHeader index="05" title="查询日志" hint="最近 50 条外部调用">
-          <template #actions>
+        <SectionHeader index="05" title="查询日志" hint="最近 50 条外部调用">          <template #actions>
             <div class="log-tools">
               <div class="seg" role="group" aria-label="按来源筛选">
                 <button class="seg-btn" :class="{ 'is-active': logFilter.source === '' }" @click="logFilter.source = ''; loadLogs()">全部</button>
@@ -973,8 +950,7 @@ onBeforeUnmount(() => {
               <button class="icon-btn" :disabled="logsLoading" aria-label="刷新日志" title="刷新日志" @click="loadLogs">
                 <svg class="icon-btn-spin" :class="{ 'is-spinning': logsLoading }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
               </button>
-              <button class="btn-quiet" @click="clearLogs">清理 30 天前</button>
-              <button class="btn-danger-quiet" @click="clearAllLogs">清空</button>
+              <button class="btn-quiet" @click="router.push('/ai-logs')">查看全部 →</button>
             </div>
           </template>
         </SectionHeader>

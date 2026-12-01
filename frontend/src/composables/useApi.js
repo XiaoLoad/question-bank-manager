@@ -205,7 +205,10 @@ export function useApi() {
     regenerateExternalApiKey: () => request('/api/external/api-key/regenerate', { method: 'POST' }),
     getExternalStats: () => request('/api/external/stats'),
     getExternalLogs: (params = {}) => request(`/api/external/logs?${buildQuery(params)}`),
-    clearExternalLogs: (days) => request('/api/external/logs', { method: 'DELETE', body: JSON.stringify({ days }) }),
+
+    // AI Call Logs（统一 AI 调用日志）
+    getAiLogs: (params = {}) => request(`/api/ai-logs?${buildQuery(params)}`),
+    clearAiLogs: (days) => request('/api/ai-logs', { method: 'DELETE', body: JSON.stringify({ days }) }),
 
     // Database
     getDatabase: () => request('/api/database'),
