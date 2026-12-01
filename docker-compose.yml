@@ -9,5 +9,7 @@ services:
       - PORT=3000
       - JWT_SECRET=your-secret-key-here
       - DATA_DIR=/app/data
+      # 时区：决定所有时间戳写入的墙钟时间，按需修改（如 Asia/Shanghai）
+      - TZ=Asia/Shanghai
     volumes:
       - ./data:/app/data

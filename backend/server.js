@@ -669,4 +669,7 @@ if (process.platform === "win32") {
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`[server] 题库管理已启动: http://localhost:${PORT}`);
   console.log(`[server] 当前数据库: ${config.currentPath}`);
+  // 时区直接决定所有时间戳写库的墙钟时间，部署到服务器时务必核对
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '系统默认';
+  console.log(`[server] 服务器时区: ${tz}（本地时间 ${localNow().slice(0, 19).replace('T', ' ')}）`);
 });

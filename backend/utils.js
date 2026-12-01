@@ -1,7 +1,8 @@
 const crypto = require('crypto')
 
-function localNow() {
-  const d = new Date()
+// 生成服务器本地时区的无时区后缀时间戳（与数据库中既存格式一致）
+// d 可选：传入 Date 用于生成历史/未来时间点的本地时间戳（如清理 cutoff、锁定到期时间）
+function localNow(d = new Date()) {
   const pad = (n, len = 2) => String(n).padStart(len, '0')
   const yyyy = d.getFullYear()
   const mm = pad(d.getMonth() + 1)

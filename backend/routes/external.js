@@ -690,7 +690,9 @@ module.exports = function (getDb, { md5, safeParse, sendError, localNow, extract
         const result = db.prepare('DELETE FROM external_logs').run();
         res.json({ message: `已清空 ${result.changes} 条日志` });
       } else {
-        const cutoff = new Date(Date.now() - days * 86400000).toISOString().slice(0, 19);
+        // cutoff 必须与 localNow 写入格式一致（本地时区无后缀），不能用 toISOString（UTC），
+        // 否则非 UTC 时区服务器上会多删最多 8 小时的日志
+        const cutoff = localNow(new Date(Date.now() - days * 86400000));
         const result = db.prepare('DELETE FROM external_logs WHERE created_at < ?').run(cutoff);
         res.json({ message: `已清理 ${result.changes} 条日志` });
       }

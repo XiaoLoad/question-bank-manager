@@ -11,7 +11,7 @@ RUN yarn build
 FROM node:20-alpine
 
 # Install build tools for better-sqlite3 native compilation
-RUN apk add --no-cache python3 make g++
+RUN apk add --no-cache python3 make g++ tzdata
 
 WORKDIR /app
 
@@ -32,6 +32,8 @@ RUN apk del python3 make g++
 RUN mkdir -p /app/data/databases /app/data/tmp-uploads
 
 # Environment variables
+# TZ 决定 localNow() 写库的墙钟时间（默认北京时间，可通过 compose 覆盖）
+ENV TZ=Asia/Shanghai
 ENV PORT=3000
 ENV JWT_SECRET=change-me-in-production
 

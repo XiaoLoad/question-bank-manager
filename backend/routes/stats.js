@@ -1,7 +1,16 @@
 const express = require('express');
 
-module.exports = function (getDb, { sendError }, auth) {
+module.exports = function (getDb, { sendError, localNow }, auth) {
   const router = express.Router();
+
+  // 本地时区日期/时间戳 cutoff（不能用 SQLite datetime('now')——那是 UTC，
+  // 与 localNow 写入的本地时区时间戳比较会在非 UTC 服务器上产生 8 小时偏差）
+  function daysAgoDate(days) {
+    return localNow(new Date(Date.now() - days * 86400000)).slice(0, 10);
+  }
+  function daysAgoStamp(days) {
+    return localNow(new Date(Date.now() - days * 86400000));
+  }
 
   // 获取用户分类限制
   function getCategoryRestriction(db, userId, role) {
@@ -73,9 +82,9 @@ module.exports = function (getDb, { sendError }, auth) {
         total: db.prepare('SELECT COUNT(*) as cnt FROM users').get().cnt,
         admins: db.prepare("SELECT COUNT(*) as cnt FROM users WHERE role = 'admin'").get().cnt,
         active: db.prepare('SELECT COUNT(*) as cnt FROM users WHERE is_active = 1').get().cnt,
-        locked: db.prepare("SELECT COUNT(*) as cnt FROM users WHERE locked_until IS NOT NULL AND locked_until > datetime('now')").get().cnt,
-        active7d: db.prepare("SELECT COUNT(*) as cnt FROM users WHERE last_login_at >= datetime('now', '-7 day')").get().cnt,
-        newThisWeek: db.prepare("SELECT COUNT(*) as cnt FROM users WHERE created_at >= datetime('now', '-7 day')").get().cnt,
+        locked: db.prepare('SELECT COUNT(*) as cnt FROM users WHERE locked_until IS NOT NULL AND locked_until > ?').get(localNow()).cnt,
+        active7d: db.prepare('SELECT COUNT(*) as cnt FROM users WHERE last_login_at >= ?').get(daysAgoStamp(7)).cnt,
+        newThisWeek: db.prepare('SELECT COUNT(*) as cnt FROM users WHERE created_at >= ?').get(daysAgoStamp(7)).cnt,
       };
 
       // 每日活跃用户数（去重）与操作次数
@@ -84,10 +93,10 @@ module.exports = function (getDb, { sendError }, auth) {
                COUNT(*) as actions,
                COUNT(DISTINCT user_id) as users
         FROM user_activity_logs
-        WHERE created_at >= date('now', @daysAgo)
+        WHERE created_at >= ?
         GROUP BY date(created_at)
         ORDER BY date ASC
-      `).all({ daysAgo: `-${days} day` });
+      `).all(daysAgoDate(days));
 
       // 活跃排行：有操作记录的用户按次数排序，无记录的以 0 参与
       const ranking = db.prepare(`
@@ -95,11 +104,11 @@ module.exports = function (getDb, { sendError }, auth) {
                COUNT(l.id) as actions
         FROM users u
         LEFT JOIN user_activity_logs l
-          ON l.user_id = u.id AND l.created_at >= date('now', ?)
+          ON l.user_id = u.id AND l.created_at >= ?
         GROUP BY u.id
         ORDER BY actions DESC, u.id ASC
         LIMIT 10
-      `).all(`-${days} day`);
+      `).all(daysAgoDate(days));
 
       // 刷题正确率：detail 为 JSON 字符串，用 json_extract 取值
       let accuracyRanking = [];
@@ -113,12 +122,12 @@ module.exports = function (getDb, { sendError }, auth) {
           JOIN users u ON u.id = l.user_id
           WHERE l.action = 'quiz_end'
             AND json_extract(l.detail, '$.total') > 0
-            AND l.created_at >= date('now', ?)
+            AND l.created_at >= ?
           GROUP BY u.id
           HAVING total > 0
           ORDER BY (CAST(correct AS REAL) / total) DESC, total DESC
           LIMIT 10
-        `).all(`-${days} day`).map(r => ({
+        `).all(daysAgoDate(days)).map(r => ({
           ...r,
           accuracy: Math.round((r.correct / r.total) * 1000) / 10,
         }));

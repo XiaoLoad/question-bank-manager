@@ -78,7 +78,8 @@ module.exports = function (getDb, helpers, auth) {
 
         if (newAttempts >= LOCKOUT_CONFIG.maxAttempts) {
           // 达到最大失败次数，锁定账号
-          lockUntil = new Date(now.getTime() + LOCKOUT_CONFIG.lockDuration * 1000).toISOString();
+          // 与全库时间格式统一：本地时区无后缀格式（读取侧 new Date() 按本地时区解析，闭环一致）
+          lockUntil = localNow(new Date(now.getTime() + LOCKOUT_CONFIG.lockDuration * 1000));
           const lockMinutes = LOCKOUT_CONFIG.lockDuration / 60;
           errorMsg = `密码错误次数过多，账号已锁定 ${lockMinutes} 分钟`;
           db.prepare('UPDATE users SET failed_attempts = ?, locked_until = ? WHERE id = ?')
