@@ -66,6 +66,18 @@ yarn build    # 构建前端 + 启动服务
 
 > 默认管理员账号：`admin / admin123`，首次登录后请及时修改密码。
 
+### 便携版打包（免环境一键启动）
+
+面向不会配置环境的用户，可打出一个解压即用的便携包（内含 node.exe、生产依赖、已构建前端与启动脚本）：
+
+```bash
+yarn build:web        # 先构建前端
+yarn build:portable   # 打包便携版
+# 产物：dist-portable/question-bank-manager-portable-vX.Y.Z.zip
+```
+
+使用者只需解压后双击「启动.bat」，浏览器自动打开 `http://localhost:3000`，无需安装 Node.js 或任何依赖；关闭命令行窗口即停止服务。注意包内 node.exe 取自打包时的本机 Node 版本，需与 better-sqlite3 预编译二进制的 ABI 匹配（详见 [build-portable.js](scripts/build-portable.js) 头部说明）。
+
 ### Docker 部署
 
 ```bash

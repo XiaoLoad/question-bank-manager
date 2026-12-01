@@ -9,6 +9,7 @@
     "start": "node backend/server.js",
     "build:web": "cd frontend && yarn build",
     "build": "yarn build:web && node backend/server.js",
+    "build:portable": "node scripts/build-portable.js",
     "release:patch": "node scripts/release.js patch",
     "release:minor": "node scripts/release.js minor",
     "release:major": "node scripts/release.js major"
